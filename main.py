@@ -58,6 +58,9 @@ def solve_from_data(data):
     # Stamp arrays to avoid O(N) clear per source
     dist = [0] * n
     seen = [0] * n
+    # second pair for the backward search of bidirectional Dijkstra
+    dist2 = [0] * n
+    seen2 = [0] * n
     want = [0] * n
     want_idx = [None] * n
     mark = 0
@@ -68,21 +71,122 @@ def solve_from_data(data):
     # one int per entry instead of a (dist, node) tuple.
     _shift = max(1, (n - 1).bit_length())
     _mask = (1 << _shift) - 1
+    # Reverse CSR, built lazily only if some source has a single target
+    rev = [None]
+
+    def build_rev():
+        rdeg = [0] * n
+        for u, v, w in edges:
+            if 0 <= v < n:
+                rdeg[v] += 1
+        rh = [0] * (n + 1)
+        for i in range(n):
+            rh[i + 1] = rh[i] + rdeg[i]
+        rto = [0] * m
+        rw = [0] * m
+        rcur = rh[:n]
+        for u, v, w in edges:
+            idx = rcur[v]
+            rto[idx] = u
+            rw[idx] = w
+            rcur[v] = idx + 1
+        rev[0] = (rh, rto, rw)
+
     for s, lst in by_src.items():
         # distinct targets for this source, as stamp arrays
         # (list indexing beats a dict lookup in the hot loop)
         mark += 1
         remaining = 0
+        single_target = -1
         for qi, t in lst:
             if want[t] != mark:
                 want[t] = mark
                 want_idx[t] = [qi]
                 remaining += 1
+                single_target = t
             else:
                 want_idx[t].append(qi)
         # fast path: source has no outgoing edges
         if head[s] == head[s + 1]:
             # all remaining are -1 (already default)
+            continue
+        if remaining == 1:
+            # Bidirectional Dijkstra for the single target.
+            if rev[0] is None:
+                build_rev()
+            rh, rto, rw = rev[0]
+            t = single_target
+            _head = head
+            _to = to_arr
+            _w = w_arr
+            _dist = dist
+            _seen = seen
+            _dist2 = dist2
+            _seen2 = seen2
+            _mark = mark
+            _hp_pop = hp_pop
+            _hp_push = hp_push
+            _dist[s] = 0
+            _seen[s] = _mark
+            _dist2[t] = 0
+            _seen2[t] = _mark
+            hf = [s]
+            hb = [t]
+            mu = None
+            while hf and hb:
+                tf = hf[0] >> _shift
+                tb = hb[0] >> _shift
+                if mu is not None and tf + tb >= mu:
+                    break
+                if tf <= tb:
+                    _key = _hp_pop(hf)
+                    d = _key >> _shift
+                    u = _key & _mask
+                    if _seen[u] != _mark or _dist[u] != d:
+                        continue
+                    if _seen2[u] == _mark:
+                        cand = d + _dist2[u]
+                        if mu is None or cand < mu:
+                            mu = cand
+                    start = _head[u]
+                    end = _head[u + 1]
+                    for ei in range(start, end):
+                        v = _to[ei]
+                        nd = d + _w[ei]
+                        if _seen[v] != _mark or nd < _dist[v]:
+                            _seen[v] = _mark
+                            _dist[v] = nd
+                            _hp_push(hf, (nd << _shift) | v)
+                            if _seen2[v] == _mark:
+                                cand = nd + _dist2[v]
+                                if mu is None or cand < mu:
+                                    mu = cand
+                else:
+                    _key = _hp_pop(hb)
+                    d = _key >> _shift
+                    u = _key & _mask
+                    if _seen2[u] != _mark or _dist2[u] != d:
+                        continue
+                    if _seen[u] == _mark:
+                        cand = d + _dist[u]
+                        if mu is None or cand < mu:
+                            mu = cand
+                    start = rh[u]
+                    end = rh[u + 1]
+                    for ei in range(start, end):
+                        v = rto[ei]
+                        nd = d + rw[ei]
+                        if _seen2[v] != _mark or nd < _dist2[v]:
+                            _seen2[v] = _mark
+                            _dist2[v] = nd
+                            _hp_push(hb, (nd << _shift) | v)
+                            if _seen[v] == _mark:
+                                cand = nd + _dist[v]
+                                if mu is None or cand < mu:
+                                    mu = cand
+            if mu is not None:
+                for qi in want_idx[t]:
+                    ans[qi] = mu
             continue
         # Dijkstra from s, early stop when all targets settled.
         # Second revision: cache the targets lookup and the heap
