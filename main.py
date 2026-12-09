@@ -58,49 +58,60 @@ def solve_from_data(data):
     # Stamp arrays to avoid O(N) clear per source
     dist = [0] * n
     seen = [0] * n
+    want = [0] * n
+    want_idx = [None] * n
     mark = 0
     # Local bindings
     hp_push = heappush
     hp_pop = heappop
+    # Pack heap entries as a single int (dist << shift) | node:
+    # one int per entry instead of a (dist, node) tuple.
+    _shift = max(1, (n - 1).bit_length())
+    _mask = (1 << _shift) - 1
     for s, lst in by_src.items():
-        # distinct targets for this source
-        targets = {}
+        # distinct targets for this source, as stamp arrays
+        # (list indexing beats a dict lookup in the hot loop)
+        mark += 1
+        remaining = 0
         for qi, t in lst:
-            if t not in targets:
-                targets[t] = []
-            targets[t].append(qi)
+            if want[t] != mark:
+                want[t] = mark
+                want_idx[t] = [qi]
+                remaining += 1
+            else:
+                want_idx[t].append(qi)
         # fast path: source has no outgoing edges
         if head[s] == head[s + 1]:
             # all remaining are -1 (already default)
             continue
-        mark += 1
         # Dijkstra from s, early stop when all targets settled.
         # Second revision: cache the targets lookup and the heap
         # ops in locals so the hot loop avoids attribute/dict
         # re-lookup on every pop and every relaxation.
         dist[s] = 0
         seen[s] = mark
-        heap = [(0, s)]
-        remaining = len(targets)
+        heap = [s]
         _head = head
         _to = to_arr
         _w = w_arr
         _dist = dist
         _seen = seen
         _mark = mark
-        _targets_get = targets.get
+        _want = want
+        _want_idx = want_idx
         _hp_pop = hp_pop
         _hp_push = hp_push
         while heap and remaining:
-            d, u = _hp_pop(heap)
+            _key = _hp_pop(heap)
+            d = _key >> _shift
+            u = _key & _mask
             if _seen[u] != _mark or _dist[u] != d:
                 continue
             # if u is a target, record it once and drop it
-            qlist = _targets_get(u)
-            if qlist is not None:
-                for qi in qlist:
+            if _want[u] == _mark:
+                for qi in _want_idx[u]:
                     ans[qi] = d
-                del targets[u]
+                _want[u] = 0
                 remaining -= 1
                 if remaining == 0:
                     break
@@ -113,7 +124,7 @@ def solve_from_data(data):
                 if _seen[v] != _mark or nd < _dist[v]:
                     _seen[v] = _mark
                     _dist[v] = nd
-                    _hp_push(heap, (nd, v))
+                    _hp_push(heap, (nd << _shift) | v)
     return ans
 
 
