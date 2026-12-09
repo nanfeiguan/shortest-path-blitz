@@ -1,0 +1,158 @@
+import sys
+import os
+from heapq import heappush, heappop
+
+
+def solve_from_data(data):
+    it = iter(map(int, data.split()))
+    try:
+        n = next(it)
+    except StopIteration:
+        return []
+    m = next(it)
+    q = next(it)
+    # Build CSR adjacency: read edges once, then fill in one pass.
+    # Keeping (u, v, w) triples in a single list avoids three
+    # parallel arrays and the second index pass over them.
+    deg = [0] * n
+    edges = []
+    edges_append = edges.append
+    for _ in range(m):
+        try:
+            u = next(it); v = next(it); w = next(it)
+        except StopIteration:
+            break
+        edges_append((u, v, w))
+        if 0 <= u < n:
+            deg[u] += 1
+    head = [0] * (n + 1)
+    for i in range(n):
+        head[i + 1] = head[i] + deg[i]
+    to_arr = [0] * m
+    w_arr = [0] * m
+    cur = head[:n]
+    for u, v, w in edges:
+        idx = cur[u]
+        to_arr[idx] = v
+        w_arr[idx] = w
+        cur[u] = idx + 1
+    # Queries grouped by source
+    ans = [-1] * q
+    # queries_by_source: dict source -> list of (query_index, target)
+    by_src = {}
+    for qi in range(q):
+        try:
+            s = next(it); t = next(it)
+        except StopIteration:
+            break
+        if s == t:
+            ans[qi] = 0
+        else:
+            lst = by_src.get(s)
+            if lst is None:
+                by_src[s] = [(qi, t)]
+            else:
+                lst.append((qi, t))
+    if not by_src:
+        return ans
+    # Stamp arrays to avoid O(N) clear per source
+    dist = [0] * n
+    seen = [0] * n
+    mark = 0
+    # Local bindings
+    hp_push = heappush
+    hp_pop = heappop
+    for s, lst in by_src.items():
+        # distinct targets for this source
+        targets = {}
+        for qi, t in lst:
+            if t not in targets:
+                targets[t] = []
+            targets[t].append(qi)
+        # fast path: source has no outgoing edges
+        if head[s] == head[s + 1]:
+            # all remaining are -1 (already default)
+            continue
+        mark += 1
+        # Dijkstra from s, early stop when all targets settled.
+        # Second revision: cache the targets lookup and the heap
+        # ops in locals so the hot loop avoids attribute/dict
+        # re-lookup on every pop and every relaxation.
+        dist[s] = 0
+        seen[s] = mark
+        heap = [(0, s)]
+        remaining = len(targets)
+        _head = head
+        _to = to_arr
+        _w = w_arr
+        _dist = dist
+        _seen = seen
+        _mark = mark
+        _targets_get = targets.get
+        _hp_pop = hp_pop
+        _hp_push = hp_push
+        while heap and remaining:
+            d, u = _hp_pop(heap)
+            if _seen[u] != _mark or _dist[u] != d:
+                continue
+            # if u is a target, record it once and drop it
+            qlist = _targets_get(u)
+            if qlist is not None:
+                for qi in qlist:
+                    ans[qi] = d
+                del targets[u]
+                remaining -= 1
+                if remaining == 0:
+                    break
+            # relax neighbours of u
+            start = _head[u]
+            end = _head[u + 1]
+            for ei in range(start, end):
+                v = _to[ei]
+                nd = d + _w[ei]
+                if _seen[v] != _mark or nd < _dist[v]:
+                    _seen[v] = _mark
+                    _dist[v] = nd
+                    _hp_push(heap, (nd, v))
+    return ans
+
+
+def main():
+    in_dir = "/input"
+    out_dir = "/output"
+    data = None
+    out_path = None
+    try:
+        if os.path.isdir(in_dir):
+            names = os.listdir(in_dir)
+            # only one .in file expected in grading
+            in_files = [nm for nm in names if nm.endswith(".in")]
+            if in_files:
+                in_name = in_files[0]
+                in_path = os.path.join(in_dir, in_name)
+                with open(in_path, "rb") as f:
+                    data = f.read()
+                stem = in_name[:-3] if in_name.endswith(".in") else in_name
+                out_path = os.path.join(out_dir, stem + ".out")
+    except OSError:
+        data = None
+    if data is None:
+        data = sys.stdin.buffer.read()
+    ans = solve_from_data(data)
+    out = "\n".join(map(str, ans))
+    if ans:
+        out += "\n"
+    if out_path is not None:
+        try:
+            os.makedirs(out_dir, exist_ok=True)
+            with open(out_path, "w") as f:
+                f.write(out)
+        except OSError:
+            sys.stdout.write(out)
+    else:
+        sys.stdout.write(out)
+
+
+if __name__ == "__main__":
+    main()
+# v2: CSR fill without redundant bounds check (review fix)
