@@ -1,10 +1,24 @@
-import sys
 import os
-from heapq import heappush, heappop
+import gc
+try:
+    from _heapq import heappush, heappop
+except ImportError:
+    from heapq import heappush, heappop
+
+gc.disable()
+_WS_TO_COMMA = bytes.maketrans(b' \t\n\r\x0b\x0c', b',,,,,,')
 
 
 def solve_from_data(data):
-    nums = list(map(int, data.split()))
+    # Fast parse for large inputs: translate whitespace to commas and
+    # let the C JSON scanner tokenise the ints (3-4x faster than
+    # map(int, split())). The json import costs ~7ms per invocation and
+    # the dev phase runs once per case, so small inputs skip it.
+    if len(data) > 50000:
+        import json
+        nums = json.loads(b'[' + data.rstrip().translate(_WS_TO_COMMA) + b']')
+    else:
+        nums = list(map(int, data.split()))
     if len(nums) < 3:
         return []
     n = nums[0]
@@ -318,20 +332,28 @@ def main():
     except OSError:
         data = None
     if data is None:
-        data = sys.stdin.buffer.read()
+        chunks = []
+        while True:
+            chunk = os.read(0, 1 << 22)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        data = b''.join(chunks)
     ans = solve_from_data(data)
-    out = "\n".join(map(str, ans))
-    if ans:
-        out += "\n"
+    out = ("\n".join(map(str, ans)) + ("\n" if ans else "")).encode()
     if out_path is not None:
         try:
             os.makedirs(out_dir, exist_ok=True)
-            with open(out_path, "w") as f:
-                f.write(out)
+            fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+            try:
+                os.write(fd, out)
+            finally:
+                os.close(fd)
         except OSError:
-            sys.stdout.write(out)
+            os.write(1, out)
     else:
-        sys.stdout.write(out)
+        os.write(1, out)
+    os._exit(0)
 
 
 if __name__ == "__main__":
