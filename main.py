@@ -27,33 +27,22 @@ def solve_from_data(data):
     # Build CSR adjacency straight from the flat int table:
     # no (u, v, w) tuple list, two index passes over the numbers.
     deg = [0] * n
-    max_w = 0
-    idx = 3
-    for _ in range(m):
-        u = nums[idx]
-        w = nums[idx + 2]
-        idx += 3
-        if w > max_w:
-            max_w = w
-        if 0 <= u < n:
-            deg[u] += 1
-    head = [0] * (n + 1)
-    for i in range(n):
-        head[i + 1] = head[i] + deg[i]
-    to_arr = [0] * m
-    w_arr = [0] * m
-    cur = head[:n]
+    indeg = [0] * n
+    orig_max_w = 0
     idx = 3
     for _ in range(m):
         u = nums[idx]
         v = nums[idx + 1]
         w = nums[idx + 2]
         idx += 3
-        pos = cur[u]
-        to_arr[pos] = v
-        w_arr[pos] = w
-        cur[u] = pos + 1
-    # Queries grouped by source
+        if w > orig_max_w:
+            orig_max_w = w
+        if 0 <= u < n:
+            deg[u] += 1
+        if 0 <= v < n:
+            indeg[v] += 1
+    # Queries grouped by source (parsed before the CSR build: the
+    # contraction needs to know which nodes are sources / targets).
     ans = [-1] * q
     # queries_by_source: dict source -> list of (query_index, target)
     by_src = {}
@@ -71,6 +60,111 @@ def solve_from_data(data):
                 lst.append((qi, t))
     if not by_src:
         return ans
+    # Decide whether build-time chain contraction pays. Its build cost
+    # is ~1-2 extra edge passes; its saving scales with
+    # (distinct sources) x (chain nodes). Measured: p1 (3 src x 3608
+    # chains) +7%, s1 (6 x 19) +9%, s3 (199 x 0) +6%, s2 (291 x 72)
+    # flat, s4 (1911 x 19023) -78%, s6 (50 x 1251) -4%. So contract
+    # only when the product is >= 2x the edge count, and never when
+    # Dial applies (orig max weight <= 2).
+    chain_count = 0
+    for v in range(n):
+        if indeg[v] == 1 and deg[v] == 1:
+            chain_count += 1
+    do_contract = (
+        orig_max_w > 2 and len(by_src) * chain_count >= 2 * m
+    )
+    if do_contract:
+        # Fill the single-out-edge tables (one extra edge pass, only
+        # paid when contraction is actually used).
+        out_to = [-1] * n
+        out_w = [0] * n
+        in_to = [-1] * n
+        _deg2 = [0] * n
+        _indeg2 = [0] * n
+        idx = 3
+        for _ in range(m):
+            u = nums[idx]
+            v = nums[idx + 1]
+            w = nums[idx + 2]
+            idx += 3
+            if 0 <= u < n:
+                if _deg2[u] == 0:
+                    out_to[u] = v
+                    out_w[u] = w
+                _deg2[u] += 1
+            if 0 <= v < n:
+                if _indeg2[v] == 0:
+                    in_to[v] = u
+                _indeg2[v] += 1
+    # Build-time chain contraction: a node with indeg==1 and outdeg==1
+    # (and no self-loop) is never an endpoint of a shortest path unless
+    # it is a query source or target, so maximal chains of such nodes
+    # are folded into single edges once, here, instead of being walked
+    # on every relaxation (per-run chain walking was a net loss in v5b).
+    # Every out-edge of a kept node yields exactly one contracted edge:
+    # a walk from a kept node can never cycle (a repeated node would
+    # have indeg >= 2), so it always reaches a kept node.
+    if do_contract:
+        kept = [False] * n
+        for s in by_src:
+            kept[s] = True
+        for lst in by_src.values():
+            for _, t in lst:
+                kept[t] = True
+        for v in range(n):
+            if not kept[v]:
+                if indeg[v] == 1 and deg[v] == 1 and out_to[v] != v and in_to[v] != v:
+                    pass  # chain interior: stays unkept, contracted away
+                else:
+                    kept[v] = True
+        head = [0] * (n + 1)
+        for i in range(n):
+            head[i + 1] = head[i] + (deg[i] if kept[i] else 0)
+        cm = head[n]
+        to_arr = [0] * cm
+        w_arr = [0] * cm
+        cur = head[:n]
+        max_w = 0
+        idx = 3
+        for _ in range(m):
+            u = nums[idx]
+            v = nums[idx + 1]
+            w = nums[idx + 2]
+            idx += 3
+            if not kept[u]:
+                continue
+            total = w
+            x = v
+            while not kept[x]:
+                total += out_w[x]
+                x = out_to[x]
+            pos = cur[u]
+            to_arr[pos] = x
+            w_arr[pos] = total
+            cur[u] = pos + 1
+            if total > max_w:
+                max_w = total
+    else:
+        # Original graph, v5d build path (no contraction overhead).
+        head = [0] * (n + 1)
+        for i in range(n):
+            head[i + 1] = head[i] + deg[i]
+        cm = m
+        to_arr = [0] * m
+        w_arr = [0] * m
+        cur = head[:n]
+        idx = 3
+        for _ in range(m):
+            u = nums[idx]
+            v = nums[idx + 1]
+            w = nums[idx + 2]
+            idx += 3
+            pos = cur[u]
+            to_arr[pos] = v
+            w_arr[pos] = w
+            cur[u] = pos + 1
+        max_w = orig_max_w
     # Stamp arrays to avoid O(N) clear per source
     dist = [0] * n
     seen = [0] * n
@@ -91,29 +185,26 @@ def solve_from_data(data):
     rev = [None]
 
     def build_rev():
+        # Reverse the (possibly contracted) CSR, not the raw edge table,
+        # so the backward search runs on the same graph as the forward
+        # one and costs no extra edge pass.
         rdeg = [0] * n
-        idx = 3
-        for _ in range(m):
-            v = nums[idx + 1]
-            idx += 3
-            if 0 <= v < n:
-                rdeg[v] += 1
+        for u in range(n):
+            for ei in range(head[u], head[u + 1]):
+                rdeg[to_arr[ei]] += 1
         rh = [0] * (n + 1)
         for i in range(n):
             rh[i + 1] = rh[i] + rdeg[i]
-        rto = [0] * m
-        rw = [0] * m
+        rto = [0] * cm
+        rw = [0] * cm
         rcur = rh[:n]
-        idx = 3
-        for _ in range(m):
-            u = nums[idx]
-            v = nums[idx + 1]
-            w = nums[idx + 2]
-            idx += 3
-            pos = rcur[v]
-            rto[pos] = u
-            rw[pos] = w
-            rcur[v] = pos + 1
+        for u in range(n):
+            for ei in range(head[u], head[u + 1]):
+                v = to_arr[ei]
+                pos = rcur[v]
+                rto[pos] = u
+                rw[pos] = w_arr[ei]
+                rcur[v] = pos + 1
         rev[0] = (rh, rto, rw)
 
     dial_buckets = None
