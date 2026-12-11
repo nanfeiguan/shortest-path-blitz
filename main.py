@@ -168,6 +168,14 @@ def solve_from_data(data):
     # Stamp arrays to avoid O(N) clear per source
     dist = [0] * n
     seen = [0] * n
+    # v8: single-array dist for the main Dijkstra and Dial paths.
+    # dist1 holds the current best distance or INF; a touched list
+    # records first touches so the array resets in O(touched) after
+    # each source. This drops the per-edge _seen stamp check: one
+    # array read + compare instead of two.
+    INF = 1 << 62
+    dist1 = [INF] * n
+    touched = []
     # second pair for the backward search of bidirectional Dijkstra
     dist2 = [0] * n
     seen2 = [0] * n
@@ -315,16 +323,17 @@ def solve_from_data(data):
             _head = head
             _to = to_arr
             _w = w_arr
-            _dist = dist
-            _seen = seen
+            _dist1 = dist1
+            _touched = touched
+            _INF = INF
             _mark = mark
             _want = want
             _want_idx = want_idx
             _buckets = dial_buckets
             _used = dial_used
             _dmax = dial_max
-            _dist[s] = 0
-            _seen[s] = _mark
+            _dist1[s] = 0
+            _touched.append(s)
             _buckets[0].append(s)
             _used.append(0)
             cur = 0
@@ -334,7 +343,7 @@ def solve_from_data(data):
                 if cur > _dmax:
                     break
                 v = _buckets[cur].pop()
-                if _seen[v] != _mark or _dist[v] != cur:
+                if _dist1[v] != cur:
                     continue
                 if _want[v] == _mark:
                     for qi in _want_idx[v]:
@@ -348,9 +357,10 @@ def solve_from_data(data):
                 for ei in range(start, end):
                     to = _to[ei]
                     nd = cur + _w[ei]
-                    if _seen[to] != _mark or nd < _dist[to]:
-                        _seen[to] = _mark
-                        _dist[to] = nd
+                    if nd < _dist1[to]:
+                        if _dist1[to] == _INF:
+                            _touched.append(to)
+                        _dist1[to] = nd
                         bk = _buckets[nd]
                         if not bk:
                             _used.append(nd)
@@ -358,19 +368,23 @@ def solve_from_data(data):
             for b in _used:
                 _buckets[b].clear()
             del _used[:]
+            for _v in _touched:
+                _dist1[_v] = _INF
+            del _touched[:]
             continue
         # Dijkstra from s, early stop when all targets settled.
         # Second revision: cache the targets lookup and the heap
         # ops in locals so the hot loop avoids attribute/dict
         # re-lookup on every pop and every relaxation.
-        dist[s] = 0
-        seen[s] = mark
+        _dist1 = dist1
+        _touched = touched
+        _INF = INF
+        _dist1[s] = 0
+        _touched.append(s)
         heap = [s]
         _head = head
         _to = to_arr
         _w = w_arr
-        _dist = dist
-        _seen = seen
         _mark = mark
         _want = want
         _want_idx = want_idx
@@ -380,7 +394,7 @@ def solve_from_data(data):
             _key = _hp_pop(heap)
             d = _key >> _shift
             u = _key & _mask
-            if _seen[u] != _mark or _dist[u] != d:
+            if _dist1[u] != d:
                 continue
             # if u is a target, record it once and drop it
             if _want[u] == _mark:
@@ -390,16 +404,21 @@ def solve_from_data(data):
                 remaining -= 1
                 if remaining == 0:
                     break
-            # relax neighbours of u
+            # relax neighbours of u: single compare per edge
             start = _head[u]
             end = _head[u + 1]
             for ei in range(start, end):
                 v = _to[ei]
                 nd = d + _w[ei]
-                if _seen[v] != _mark or nd < _dist[v]:
-                    _seen[v] = _mark
-                    _dist[v] = nd
+                if nd < _dist1[v]:
+                    if _dist1[v] == _INF:
+                        _touched.append(v)
+                    _dist1[v] = nd
                     _hp_push(heap, (nd << _shift) | v)
+        # reset dist1 for the touched nodes
+        for _v in _touched:
+            _dist1[_v] = _INF
+        del _touched[:]
     return ans
 
 
